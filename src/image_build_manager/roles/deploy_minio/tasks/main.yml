@@ -138,7 +138,7 @@
 
         - name: Wait for MinIO health endpoint to be ready
           ansible.builtin.uri:
-            url: "http://localhost:{{ minio_port }}/minio/health/live"
+            url: "http://{{ admin_nic_ip }}:{{ minio_port }}/minio/health/live"
             method: GET
             status_code: 200
           register: minio_health
