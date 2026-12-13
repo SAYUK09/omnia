@@ -54,6 +54,11 @@
             path: "{{ pxeboot_inventory_source }}"
           register: _pxeboot_csv
           no_log: true
+
+        - name: Use canonical PXE mapping column names
+          ansible.builtin.set_fact:
+            _pxeboot_csv: "{{ _pxeboot_csv | normalize_pxe_mapping }}"
+          no_log: true
       rescue:
         - name: Report PXE inventory CSV read failure
           ansible.builtin.fail:
@@ -75,15 +80,25 @@
         quiet: true
       loop: "{{ pxe_boot_inventory_required_columns }}"
 
+    # Every node needs ADMIN_IPV4 and at least one iDRAC address; BMC_IPV6 is
+    # used first by the PXE boot utility (ER-ORCH-013 FR-1.5).
     - name: Validate PXE inventory node addresses
       ansible.builtin.assert:
         that:
-          - item.BMC_IP | default('') | trim | length > 0
-          - item.ADMIN_IP | default('') | trim | length > 0
-          - "'/' not in (item.BMC_IP | trim)"
-          - "'/' not in (item.ADMIN_IP | trim)"
-          - (item.BMC_IP | trim | ansible.utils.ipv4('address')) is not false
-          - (item.ADMIN_IP | trim | ansible.utils.ipv4('address')) is not false
+          - item.ADMIN_IPV4 | default('') | trim | length > 0
+          - "'/' not in (item.ADMIN_IPV4 | trim)"
+          - (item.ADMIN_IPV4 | trim | ansible.utils.ipv4('address')) is not false
+          - >-
+            (item.BMC_IPV4 | default('') | trim | length > 0)
+            or (item.BMC_IPV6 | default('') | trim | length > 0)
+          - >-
+            (item.BMC_IPV4 | default('') | trim | length == 0)
+            or ('/' not in (item.BMC_IPV4 | trim)
+                and (item.BMC_IPV4 | trim | ansible.utils.ipv4('address')) is not false)
+          - >-
+            (item.BMC_IPV6 | default('') | trim | length == 0)
+            or ('/' not in (item.BMC_IPV6 | trim)
+                and (item.BMC_IPV6 | trim | ansible.utils.ipv6('address')) is not false)
         fail_msg: "{{ pxe_boot_inventory_invalid_address_msg }}"
         quiet: true
       loop: "{{ _pxeboot_csv.list }}"
@@ -108,10 +123,17 @@
     - name: Validate PXE inventory addresses are unique
       ansible.builtin.assert:
         that:
-          - (_pxeboot_csv.list | map(attribute='BMC_IP') | map('trim') | list | unique | length) == (_pxeboot_csv.list | length)
-          - (_pxeboot_csv.list | map(attribute='ADMIN_IP') | map('trim') | list | unique | length) == (_pxeboot_csv.list | length)
+          - (_bmc_ipv4_values | unique | length) == (_bmc_ipv4_values | length)
+          - (_bmc_ipv6_values | unique | length) == (_bmc_ipv6_values | length)
+          - (_pxeboot_csv.list | map(attribute='ADMIN_IPV4') | map('trim') | list | unique | length) == (_pxeboot_csv.list | length)
         fail_msg: "{{ pxe_boot_inventory_duplicate_address_msg }}"
         quiet: true
+      vars:
+        _bmc_ipv4_values: >-
+          {{ _pxeboot_csv.list | map(attribute='BMC_IPV4') | map('trim') | select | list }}
+        _bmc_ipv6_values: >-
+          {{ _pxeboot_csv.list | map(attribute='BMC_IPV6') | map('trim') | select
+             | map('ansible.utils.ipaddr') | list }}
 
     - name: Generate access token for SMD identity lookup
       block:
@@ -270,33 +292,42 @@
           ansible.builtin.meta: end_play
           when: pxeboot_effective_nodes | length == 0
 
+    - name: Choose the iDRAC address of every selected node
+      ansible.builtin.set_fact:
+        pxeboot_effective_nodes: "{{ pxeboot_effective_nodes | pxe_bmc_endpoints }}"
+
+    # Inventory name: BMC_IPV4 when set (unchanged), else bmc-<SERVICE_TAG>.
+    # The address used for iDRAC calls is bmc_endpoint (BMC_IPV6 first).
     - name: Build BMC host group from named CSV fields
       ansible.builtin.add_host:
-        hostname: "{{ item.BMC_IP | trim }}"
+        hostname: "{{ item.BMC_HOST_KEY }}"
         groups: bmc
-        admin_ip: "{{ item.ADMIN_IP | trim }}"
+        admin_ip: "{{ item.ADMIN_IPV4 | trim }}"
+        bmc_endpoint: "{{ item.BMC_ENDPOINT }}"
+        bmc_endpoint_family: "{{ item.BMC_FAMILY }}"
+        bmc_fallback_endpoint: "{{ item.BMC_FALLBACK }}"
         xname: "{{ item.XNAME | default('') | trim }}"
         hostname_node: "{{ item.HOSTNAME | default('') | trim }}"
         service_tag: "{{ item.SERVICE_TAG | default('') | trim }}"
       loop: "{{ pxeboot_effective_nodes }}"
       loop_control:
-        label: "{{ item.BMC_IP | trim }}"
+        label: "{{ item.HOSTNAME | default('') }} ({{ item.BMC_FAMILY }} {{ item.BMC_ENDPOINT }})"
 
     - name: Build parallel node-registration host group
       ansible.builtin.add_host:
-        hostname: "{{ item.ADMIN_IP | trim }}"
+        hostname: "{{ item.ADMIN_IPV4 | trim }}"
         groups: node_registration_targets
         ansible_user: "{{ pxe_boot_inventory_ssh_user }}"
         ansible_python_interpreter: "{{ pxe_boot_inventory_python }}"
         ansible_ssh_timeout: "{{ pxe_boot_inventory_ssh_timeout }}"
         ansible_ssh_retries: "{{ pxe_boot_inventory_ssh_retries }}"
-        bmc_ip: "{{ item.BMC_IP | trim }}"
+        bmc_ip: "{{ item.BMC_HOST_KEY }}"
         xname: "{{ item.XNAME | default('') | trim }}"
         hostname_node: "{{ item.HOSTNAME | default('') | trim }}"
         service_tag: "{{ item.SERVICE_TAG | default('') | trim }}"
       loop: "{{ pxeboot_effective_nodes }}"
       loop_control:
-        label: "{{ item.ADMIN_IP | trim }}"
+        label: "{{ item.ADMIN_IPV4 | trim }}"
 
     - name: Validate BMC group has hosts
       ansible.builtin.fail:
@@ -313,6 +344,6 @@
       ansible.builtin.set_fact:
         target_node_admin_ips: >-
           {{ pxeboot_effective_nodes
-             | map(attribute='ADMIN_IP') | map('trim') | list }}
+             | map(attribute='ADMIN_IPV4') | map('trim') | list }}
         cacheable: true
       when: enable_node_registration | default(true) | bool

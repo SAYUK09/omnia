@@ -78,6 +78,18 @@ def normalize_ip(value: str) -> str:
         raise IdentityError(f"Invalid IP address: {value!r}") from exc
 
 
+# Deprecated PXE mapping column names accepted for one release (ER-ORCH-013 FR-10.1).
+_DEPRECATED_COLUMNS = {"ADMIN_IPV4": "ADMIN_IP", "BMC_IPV4": "BMC_IP"}
+
+
+def _column(node: dict[str, Any], name: str) -> str:
+    """Return a mapping column by its canonical name, accepting the old name."""
+    value = node.get(name)
+    if value in (None, ""):
+        value = node.get(_DEPRECATED_COLUMNS.get(name, name), "")
+    return value or ""
+
+
 def node_bmc_xname(node_xname: str) -> str:
     """Return the parent NodeBMC XNAME for a Node XNAME."""
     if not XNAME_RE.fullmatch(node_xname):
@@ -309,20 +321,32 @@ class SMDIdentityResolver:
             "SERVICE_TAG": set(),
             "ADMIN_MAC": set(),
             "BMC_MAC": set(),
-            "ADMIN_IP": set(),
-            "BMC_IP": set(),
+            "ADMIN_IPV4": set(),
+            "BMC_IPV4": set(),
+            "BMC_IPV6": set(),
         }
         for node in nodes:
+            bmc_ipv4 = _column(node, "BMC_IPV4").strip()
+            bmc_ipv6 = str(node.get("BMC_IPV6", "") or "").strip()
+            if not bmc_ipv4 and not bmc_ipv6:
+                raise IdentityError(
+                    "Each PXE mapping row needs BMC_IPV4 or BMC_IPV6 "
+                    f"(SERVICE_TAG {node.get('SERVICE_TAG', '')!r})"
+                )
             values = {
                 "SERVICE_TAG": normalize_service_tag(
                     node.get("SERVICE_TAG", "")
                 ),
                 "ADMIN_MAC": normalize_mac(node.get("ADMIN_MAC", "")),
                 "BMC_MAC": normalize_mac(node.get("BMC_MAC", "")),
-                "ADMIN_IP": normalize_ip(node.get("ADMIN_IP", "")),
-                "BMC_IP": normalize_ip(node.get("BMC_IP", "")),
+                "ADMIN_IPV4": normalize_ip(_column(node, "ADMIN_IPV4")),
+                # An iDRAC may have only one family (ER-ORCH-013 FR-1.5).
+                "BMC_IPV4": normalize_ip(bmc_ipv4) if bmc_ipv4 else None,
+                "BMC_IPV6": normalize_ip(bmc_ipv6) if bmc_ipv6 else None,
             }
             for field, value in values.items():
+                if value is None:
+                    continue
                 if value in seen[field]:
                     raise IdentityConflict(f"Duplicate {field} value {value!r}")
                 seen[field].add(value)
@@ -463,10 +487,9 @@ class SMDIdentityResolver:
                     f"{actual_component}, not {expected_component}"
                 )
 
-        expected_ips = {
-            normalize_ip(node.get("ADMIN_IP", "")): xname,
-            normalize_ip(node.get("BMC_IP", "")): node_bmc_xname(xname),
-        }
+        expected_ips = {normalize_ip(_column(node, "ADMIN_IPV4")): xname}
+        if _column(node, "BMC_IPV4").strip():
+            expected_ips[normalize_ip(_column(node, "BMC_IPV4"))] = node_bmc_xname(xname)
         for interface in interface_by_mac.values():
             component_id = str(interface.get("ComponentID", "")).strip()
             for address in interface.get("IPAddresses", []) or []:

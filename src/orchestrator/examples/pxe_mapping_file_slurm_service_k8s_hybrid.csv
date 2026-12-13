@@ -11,4 +11,4 @@ service_kube_node_rhel_10_2_x86_64,grp5,ABFL82,,service-kube-node1,bb:cc:dd:ee:f
 service_kube_node_rhel_10_2_x86_64,grp5,ABKD88,,service-kube-node2,cc:dd:ee:ff:aa:kk,172.16.107.57,xx:yy:zz:aa:bb:kk,172.17.107.57,,,,,
 os_rhel_10_2_x86_64,grp6,ABEF56,,os-node1,dd:ee:ff:aa:bb:ll,172.16.107.60,xx:yy:zz:aa:bb:ee,172.17.107.60,,,,,
 os_rhel_10_0_x86_64,grp7,ABEF78,,os-node2,ee:ff:aa:bb:cc:mm,172.16.107.61,xx:yy:zz:aa:bb:ac,172.17.107.61,,,,,
-os_rhel_10_0_aarch64,grp8,ABGH90,,os-node3,ff:aa:bb:cc:dd:nn,172.16.107.62,xx:yy:zz:aa:bb:ad,172.17.107.62,,,,,
+os_rhel_10_0_aarch64,grp8,ABGH90,,os-node3,ff:aa:bb:cc:dd:nn,172.16.107.62,xx:yy:zz:aa:bb:ad,172.17.107.62,,,,

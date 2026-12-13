@@ -164,4 +164,40 @@ class TestNormalizeShapes:
 
     def test_filter_module_exposes_both_filters(self):
         names = pxe_mapping_filter.FilterModule().filters()
-        assert set(names) == {"normalize_pxe_mapping", "pxe_mapping_deprecated_columns"}
+        assert set(names) == {"normalize_pxe_mapping", "pxe_bmc_endpoints", "pxe_mapping_deprecated_columns"}
+
+
+class TestBmcEndpoint:
+    """ER-ORCH-013 FR-1.5: PXE boot reaches the iDRAC over BMC_IPV6 first."""
+
+    @pytest.mark.parametrize(
+        "ipv4,ipv6,expected",
+        [
+            ("172.17.1.104", "fd00:10:43:1::12",
+             {"endpoint": "fd00:10:43:1::12", "family": "ipv6", "fallback": "172.17.1.104",
+              "host_key": "172.17.1.104"}),
+            ("172.17.1.104", "",
+             {"endpoint": "172.17.1.104", "family": "ipv4", "fallback": "", "host_key": "172.17.1.104"}),
+            ("", "fd00:10:43:1::12",
+             {"endpoint": "fd00:10:43:1::12", "family": "ipv6", "fallback": "", "host_key": "bmc-1B4M8F3"}),
+            ("", "", {"endpoint": "", "family": "", "fallback": "", "host_key": ""}),
+        ],
+    )
+    def test_address_choice(self, ipv4, ipv6, expected):
+        row = {"SERVICE_TAG": "1B4M8F3", "BMC_IPV4": ipv4, "BMC_IPV6": ipv6}
+        assert fields.bmc_endpoint(row) == expected
+
+    def test_inventory_key_is_never_an_ipv6_literal(self):
+        row = {"SERVICE_TAG": "T1", "BMC_IPV4": "", "BMC_IPV6": "fd00::12"}
+        assert ":" not in fields.bmc_endpoint(row)["host_key"]
+
+    def test_filter_adds_columns_and_keeps_rows(self):
+        rows = [{**NEW_ROW}, {**NEW_ROW, "SERVICE_TAG": "T2", "BMC_IPV4": "", "BMC_IPV6": "fd00::14"}]
+        result = pxe_mapping_filter.pxe_bmc_endpoints(rows)
+        assert result[0]["BMC_ENDPOINT"] == "fd00:10:43:1::12" and result[0]["BMC_FALLBACK"] == "172.17.1.104"
+        assert result[1]["BMC_HOST_KEY"] == "bmc-T2" and result[1]["BMC_FAMILY"] == "ipv6"
+        assert rows[0] == NEW_ROW
+
+    def test_filter_rejects_non_list(self):
+        with pytest.raises(AnsibleFilterError):
+            pxe_mapping_filter.pxe_bmc_endpoints({"list": []})
